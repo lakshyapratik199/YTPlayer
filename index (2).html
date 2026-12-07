@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Resume Player</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#17171a;--card:#222226;--tx:#efeee9;--mu:#9a9992;--ac:#ff6a5e;--bd:#34343a;--ok:#5fc287}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:22px;margin:4px 0 14px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+input{flex:1 1 200px;padding:11px;border:1px solid var(--bd);border-radius:10px;background:var(--card);color:var(--tx);font:inherit;min-width:0}
+button{padding:11px 16px;border:0;border-radius:10px;background:var(--ac);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button.g{background:var(--card);color:var(--tx);border:1px solid var(--bd);padding:8px 12px;font-weight:500}
+#wrap{position:relative;aspect-ratio:16/9;background:#000;border-radius:12px;overflow:hidden;margin:16px 0 6px;display:none}
+#wrap iframe,#wrap #player{position:absolute;inset:0;width:100%;height:100%;border:0}
+#lock{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;background:#000;color:#fff;padding:20px;font-weight:600;z-index:2}
+.bar{height:8px;background:var(--bd);border-radius:6px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ac)}
+.bar.full i{background:var(--ok)}
+.meta{display:flex;justify-content:space-between;font-size:13px;color:var(--mu);margin:6px 0 14px}
+.item{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin-bottom:10px}
+.item.on{border-color:var(--ac)}
+.top{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.t{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.sm{font-size:13px;color:var(--mu);margin-top:6px}
+.empty{color:var(--mu);text-align:center;padding:24px}
+</style>
+</head>
+<body>
+<main>
+<h1>▶ Resume Player</h1>
+<div class="row">
+  <input id="url" placeholder="Paste YouTube link">
+  <input id="ttl" placeholder="Title (optional)">
+  <button id="add">Add</button>
+</div>
+<div id="wrap"><div id="player"></div><div id="lock">🔒 2-hour limit reached for this video</div></div>
+<div id="info" style="display:none"><div class="bar" id="pb"><i></i></div><div class="meta"><span id="pt"></span><span id="pr"></span></div></div>
+<div id="list"></div>
+<p class="sm">Limit: 2 hours of actual watch time per video. Progress is saved in this browser only.</p>
+</main>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+var CAP=7200,KEY="ytresume_v1",vids={},cur=null,player=null,ready=false,pendingId=null,lastTick=null,lastSave=0,pendingDel=null;
+function $(i){return document.getElementById(i)}
+function load(){try{vids=JSON.parse(localStorage.getItem(KEY)||"{}")}catch(e){vids={}}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(vids))}catch(e){}}
+function fmt(s){s=Math.max(0,Math.floor(s));var h=Math.floor(s/3600),m=Math.floor(s%3600/60),c=s%60;return (h?h+":"+String(m).padStart(2,"0"):m)+":"+String(c).padStart(2,"0")}
+function getId(u){var m=u.match(/(?:v=|youtu\.be\/|embed\/|shorts\/|live\/)([A-Za-z0-9_-]{11})/);if(m)return m[1];return /^[A-Za-z0-9_-]{11}$/.test(u.trim())?u.trim():null}
+function esc(s){return s.replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+
+function render(){
+  var ids=Object.keys(vids).sort(function(a,b){return vids[b].updated-vids[a].updated});
+  $("list").innerHTML=ids.length?ids.map(function(id){
+    var v=vids[id],p=Math.min(100,v.watched/CAP*100),full=v.watched>=CAP;
+    return '<div class="item'+(id===cur?' on':'')+'"><div class="top"><div class="t">'+esc(v.title)+'</div><div class="row">'
+     +'<button class="g" data-play="'+id+'">'+(full?'Locked':(v.pos>5?'Resume':'Play'))+'</button>'
+     +'<button class="g" data-del="'+id+'">✕</button></div></div>'
+     +'<div class="sm">Stopped at '+fmt(v.pos)+' · Watched '+fmt(v.watched)+' / 2:00:00</div>'
+     +'<div class="bar'+(full?' full':'')+'" style="margin-top:6px"><i style="width:'+p+'%"></i></div></div>';
+  }).join(""):'<div class="empty">No videos yet. Paste a link above.</div>';
+}
+function upd(){
+  var v=vids[cur];if(!v)return;
+  $("pb").firstChild.style.width=Math.min(100,v.watched/CAP*100)+"%";
+  $("pt").textContent="Watched "+fmt(v.watched)+" of 2:00:00";
+  $("pr").textContent="Left: "+fmt(CAP-v.watched);
+}
+function lockIt(){
+  try{player.pauseVideo()}catch(e){}
+  $("lock").style.display="flex";
+}
+function openVid(id){
+  var v=vids[id];if(!v)return;
+  cur=id;lastTick=null;
+  $("wrap").style.display="block";$("info").style.display="block";
+  $("lock").style.display="none";
+  upd();render();
+  if(v.watched>=CAP){try{if(player)player.pauseVideo()}catch(e){}$("lock").style.display="flex";return}
+  if(!ready){pendingId=id;return}
+  player.loadVideoById({videoId:id,startSeconds:Math.floor(v.pos)});
+}
+function onYouTubeIframeAPIReady(){
+  player=new YT.Player("player",{playerVars:{playsinline:1,rel:0},events:{
+    onReady:function(){ready=true;if(pendingId){var i=pendingId;pendingId=null;openVid(i)}},
+    onStateChange:function(e){if(e.data!==1)lastTick=null},
+    onError:function(e){$("pt").textContent="Player error "+e.data+" (video may block embedding)"}
+  }});
+}
+setInterval(function(){
+  if(!ready||!cur)return;
+  var v=vids[cur];if(!v||v.watched>=CAP)return;
+  var st;try{st=player.getPlayerState()}catch(e){return}
+  if(st!==1){lastTick=null;return}
+  var now=Date.now(),t=player.getCurrentTime();
+  if(lastTick!==null){var dt=(now-lastTick)/1000;if(dt>0&&dt<3)v.watched+=dt}
+  lastTick=now;v.pos=t;v.updated=now;
+  if(v.watched>=CAP){v.watched=CAP;save();lockIt();render();upd();return}
+  upd();
+  if(now-lastSave>2000){save();lastSave=now}
+},1000);
+window.addEventListener("pagehide",save);
+document.addEventListener("visibilitychange",save);
+
+$("add").onclick=function(){
+  var id=getId($("url").value);
+  if(!id){$("url").value="";$("url").placeholder="Not a valid YouTube link";return}
+  if(!vids[id])vids[id]={title:$("ttl").value.trim()||"Video "+id,pos:0,watched:0,updated:Date.now()};
+  else if($("ttl").value.trim())vids[id].title=$("ttl").value.trim();
+  save();$("url").value="";$("ttl").value="";$("url").placeholder="Paste YouTube link";
+  openVid(id);
+};
+$("list").onclick=function(e){
+  var p=e.target.getAttribute("data-play"),d=e.target.getAttribute("data-del");
+  if(p)openVid(p);
+  if(d){
+    if(pendingDel===d){delete vids[d];save();pendingDel=null;if(cur===d){cur=null;try{player.stopVideo()}catch(x){}$("wrap").style.display="none";$("info").style.display="none"}render()}
+    else{pendingDel=d;e.target.textContent="Sure?";setTimeout(function(){if(pendingDel===d){pendingDel=null;render()}},3000)}
+  }
+};
+load();render();
+</script>
+</body>
+</html>
